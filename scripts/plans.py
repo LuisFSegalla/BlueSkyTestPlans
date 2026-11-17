@@ -1,6 +1,5 @@
 """Scripts for running BlueSky scans."""
 
-import asyncio
 import math as mt
 from itertools import pairwise
 from pathlib import Path
@@ -8,7 +7,6 @@ from pathlib import Path
 import bluesky.plan_stubs as bps
 import bluesky.preprocessors as bpp
 import numpy as np
-from aioca import caput
 from dodal.common.beamlines.beamline_utils import (
     device_factory,
     get_path_provider,
@@ -20,27 +18,22 @@ from dodal.common.visit import (
 )
 from dodal.plan_stubs.data_session import attach_data_session_metadata_decorator
 from dodal.utils import BeamlinePrefix, get_beamline_name
-
-# from ophyd_async.fastcs.xspress import XspressDetector, XspressTriggerInfo
+from ophyd_async.fastcs.xspress import XspressDetector  # , XspressDetectorListMode
 from scanspec.specs import Array, Fly, Line
 
-from ophyd_async.core import DetectorTrigger, StandardFlyer, TriggerInfo, wait_for_value
+from ophyd_async.core import DetectorTrigger, TriggerInfo
 from ophyd_async.epics.motor import Motor
-from ophyd_async.epics.pmac import PmacIO, PmacScanInfo, PmacTrajectoryTriggerLogic
+from ophyd_async.epics.pmac import PmacIO, PmacScanInfo, PmacTrajectoryFlyableLogic
 from ophyd_async.fastcs.panda import (
     HDFPanda,
     PandaPcompDirection,
     PcompInfo,
-    PosOutScaleOffset,
-    ScanSpecInfo,
-    ScanSpecSeqTableTriggerLogic,
     SeqTable,
     SeqTableInfo,
     SeqTrigger,
-    StaticPcompTriggerLogic,
-    StaticSeqTableTriggerLogic,
+    StaticPcompFlyableLogic,
+    StaticSeqTableFlyableLogic,
 )
-from ophyd_async.fastcs.panda._block import PcompBlock
 from ophyd_async.plan_stubs import ensure_connected
 
 # get_beamline_name with no arguments to get the
@@ -51,7 +44,6 @@ PREFIX = BeamlinePrefix(BL)
 
 @device_factory()
 def panda_encoder() -> HDFPanda:
-    """Main PandA with the motor encoders."""
     return HDFPanda(
         "BL51P-EA-PANDA-02:",
         path_provider=get_path_provider(),
@@ -61,42 +53,26 @@ def panda_encoder() -> HDFPanda:
 
 @device_factory()
 def panda_fast() -> HDFPanda:
-    """Second PandA without FMC card."""
     return HDFPanda(
         "BL51P-EA-PANDA-01:",
         path_provider=get_path_provider(),
         name="panda1",
     )
 
-@device_factory()
-def panda_encoder() -> HDFPanda:
-    return HDFPanda(
-        "BL51P-EA-PANDA-02:",
-        path_provider=get_path_provider(),
-        name="panda2",
-    )
 
-@device_factory()
-def panda_fast() -> HDFPanda:
-    return HDFPanda(
-        "BL51P-EA-PANDA-01:",
+def xsp() -> XspressDetector:
+    """Xspress detector simulation."""
+    return XspressDetector(
+        prefix="BL51P-EA-XSP-01:",
         path_provider=get_path_provider(),
-        name="panda1",
+        name="xspress-list-mode",
     )
-
-# def xsp() -> XspressDetector:
-#     """Xspress detector simulation."""
-#     return XspressDetector(
-#         prefix="BL51P-EA-XSP-01:",
-#         path_provider=get_path_provider(),
-#         name="xspress",
-#     )
 
 
 set_path_provider(
     StaticVisitPathProvider(
         BL,
-        Path("/dls/p51/data/2026/cm44254-3/tmp"),
+        Path("/dls/p51/data/2026/cm44254-4/tmp"),
         client=LocalDirectoryServiceClient(),
     )
 )
@@ -128,7 +104,8 @@ def panda_debug(
     )
     yield from ensure_connected(pmac, motor_x, p1, p2)
 
-    panda_seq = StandardFlyer(StaticSeqTableTriggerLogic(p2.seq[1]))
+    panda_seq = StaticSeqTableFlyableLogic(p2.seq[1])
+    panda_seq = panda_seq.with_device()
 
     step = abs((stop - start) / num)
 
@@ -158,8 +135,8 @@ def panda_debug(
     spec = Fly(duration @ (repetitions * ~Line(motor_x, start, stop, num)))
 
     info = PmacScanInfo(spec=spec, ramp_time=ramp_time, turnaround_time=turnaround_time)
-    pmac_trajectory = PmacTrajectoryTriggerLogic(pmac)
-    pmac_trajectory_flyer = StandardFlyer(pmac_trajectory)
+    pmac_trajectory = PmacTrajectoryFlyableLogic(pmac)
+    pmac_trajectory_flyer = pmac_trajectory.with_device()
 
     panda_hdf_info = TriggerInfo(
         number_of_events=0,
@@ -294,8 +271,8 @@ def panda_capture(
     trigger_logic = PmacScanInfo(
         spec=spec, ramp_time=ramp_time, turnaround_time=turnaround_time
     )
-    pmac_trajectory = PmacTrajectoryTriggerLogic(pmac)
-    pmac_trajectory_flyer = StandardFlyer(pmac_trajectory)
+    pmac_trajectory = PmacTrajectoryFlyableLogic(pmac)
+    pmac_trajectory_flyer = pmac_trajectory.with_device()
 
     panda_hdf_info = TriggerInfo(
         number_of_events=0,
@@ -340,7 +317,8 @@ def panda_scan(
         name="pmac",
     )
     yield from ensure_connected(pmac, motor_x, p)
-    panda_seq = StandardFlyer(StaticSeqTableTriggerLogic(p.seq[1]))
+    panda_seq = StaticSeqTableFlyableLogic(p.seq[1])
+    panda_seq = panda_seq.with_device()
 
     step = abs((stop - start) / num)
 
@@ -359,8 +337,8 @@ def panda_scan(
 
     info = PmacScanInfo(spec=spec, ramp_time=ramp_time, turnaround_time=turnaround_time)
 
-    pmac_trajectory = PmacTrajectoryTriggerLogic(pmac)
-    pmac_trajectory_flyer = StandardFlyer(pmac_trajectory)
+    pmac_trajectory = PmacTrajectoryFlyableLogic(pmac)
+    pmac_trajectory_flyer = pmac_trajectory.with_device()
 
     table = SeqTable.empty()
 
@@ -437,8 +415,8 @@ def xsp_sim_scan(
         name="pmac",
     )
     yield from ensure_connected(pmac, motor_x, p, det)
-    panda_seq = StandardFlyer(StaticSeqTableTriggerLogic(p.seq[1]))
-
+    panda_seq = StaticSeqTableFlyableLogic(p.seq[1])
+    panda_seq = panda_seq.with_device()
     motor_x_mres = -0.0001
 
     # Prepare motor info using trajectory scanning
@@ -446,8 +424,8 @@ def xsp_sim_scan(
 
     info = PmacScanInfo(spec=spec, ramp_time=ramp_time, turnaround_time=turnaround_time)
 
-    pmac_trajectory = PmacTrajectoryTriggerLogic(pmac)
-    pmac_trajectory_flyer = StandardFlyer(pmac_trajectory)
+    pmac_trajectory = PmacTrajectoryFlyableLogic(pmac)
+    pmac_trajectory_flyer = pmac_trajectory.with_device()
 
     table = SeqTable.empty()
 
@@ -489,11 +467,10 @@ def xsp_sim_scan(
         deadtime=1e-5,
     )
 
-    xsp_trigger = XspressTriggerInfo(
+    xsp_trigger = TriggerInfo(
         number_of_events=int(num * repetitions),
         trigger=DetectorTrigger.INTERNAL,
         livetime=duration,
-        chunk=int(1 / duration),
     )
 
     @attach_data_session_metadata_decorator()
@@ -532,8 +509,10 @@ def pcomp_scan(start: float, stop: float, num: int, duration: float):
         name="pmac",
     )
     yield from ensure_connected(pmac, motor_x, motor_y, p)
-    panda_pcomp1 = StandardFlyer(_StaticPcompTriggerLogic(p.pcomp[1]))
-    panda_pcomp2 = StandardFlyer(_StaticPcompTriggerLogic(p.pcomp[2]))
+    panda_pcomp1 = StaticPcompFlyableLogic(p.pcomp[1])
+    panda_pcomp2 = StaticPcompFlyableLogic(p.pcomp[2])
+    panda_pcomp1 = panda_pcomp1.with_device()
+    panda_pcomp2 = panda_pcomp2.with_device()
 
     # Prepare motor info using trajectory scanning
     spec = Fly(
@@ -542,8 +521,8 @@ def pcomp_scan(start: float, stop: float, num: int, duration: float):
     )
 
     trigger_logic = spec
-    pmac_trajectory = PmacTrajectoryTriggerLogic(pmac)
-    pmac_trajectory_flyer = StandardFlyer(pmac_trajectory)
+    pmac_trajectory = PmacTrajectoryFlyableLogic(pmac)
+    pmac_trajectory_flyer = pmac_trajectory.with_device()
 
     motor_x_mres = -2e-05
 
@@ -561,14 +540,14 @@ def pcomp_scan(start: float, stop: float, num: int, duration: float):
     )
 
     pcomp1_info = PcompInfo(
-        start_postion=mt.floor(start / motor_x_mres),
+        start_position=mt.floor(start / motor_x_mres),
         pulse_width=1,
         rising_edge_step=mt.ceil(abs(width / motor_x_mres)),
         number_of_pulses=num,
         direction=direction_pcomp1,
     )
     pcomp2_info = PcompInfo(
-        start_postion=mt.floor(stop / motor_x_mres),
+        start_position=mt.floor(stop / motor_x_mres),
         pulse_width=1,
         rising_edge_step=mt.ceil(abs(width / motor_x_mres)),
         number_of_pulses=num,
@@ -577,7 +556,7 @@ def pcomp_scan(start: float, stop: float, num: int, duration: float):
     # Prepare Panda file writer trigger info
     panda_hdf_info = TriggerInfo(
         number_of_events=num * num,
-        trigger=DetectorTrigger.CONSTANT_GATE,
+        trigger=DetectorTrigger.EXTERNAL_LEVEL,
         livetime=duration,
         deadtime=1e-5,
     )
@@ -603,79 +582,6 @@ def pcomp_scan(start: float, stop: float, num: int, duration: float):
     yield from inner_plan()
 
 
-def time_based_scan(start: float, stop: float, num: int, duration: float):
-    """Trajectory scan with time based triggers.
-
-    Similar to a Malcolm scan this will generate start of row triggering.
-    """
-    p = panda_encoder()
-    motor_x = Motor(prefix="BL99P-MO-STAGE-02:X", name="Motor_X")
-    motor_y = Motor(prefix="BL99P-MO-STAGE-02:Y", name="Motor_Y")
-    pmac = PmacIO(
-        prefix="BL99P-MO-STEP-01:",
-        raw_motors=[motor_y, motor_x],
-        coord_nums=[1],
-        name="pmac",
-    )
-    yield from ensure_connected(pmac, motor_x, motor_y, p)
-
-    # Prepare motor info using trajectory scanning
-    spec = Fly(
-        float(duration)
-        @ (Line(motor_y, start, stop, num) * Line(motor_x, start, stop, num))
-    )
-    info = ScanSpecInfo(spec=spec, deadtime=1 * 10**-6)
-    seq_table_flyer = ScanSpecSeqTableTriggerLogic(
-        p.seq[1],
-        {
-            motor_x: PosOutScaleOffset(
-                "INENC2.VAL",
-                p.inenc[2].val_scale,
-                p.inenc[2].val_offset,
-            ),  # type: ignore
-            motor_y: PosOutScaleOffset(
-                "INENC3.VAL",
-                p.inenc[3].val_scale,
-                p.inenc[3].val_offset,
-            ),  # type: ignore
-        },
-    )
-    seq_table_flyer = StandardFlyer(seq_table_flyer)
-
-    pmac_trajectory = PmacTrajectoryTriggerLogic(pmac)
-    pmac_trajectory_flyer = StandardFlyer(pmac_trajectory)
-
-    # Prepare Panda file writer trigger info
-    panda_hdf_info = TriggerInfo(
-        number_of_events=num * num,
-        trigger=DetectorTrigger.CONSTANT_GATE,
-        livetime=duration,
-        deadtime=1e-5,
-    )
-
-    @attach_data_session_metadata_decorator()
-    @bpp.run_decorator()
-    @bpp.stage_decorator([p, seq_table_flyer])
-    def inner_plan():
-        # Prepare pmac with the trajectory
-        yield from bps.prepare(pmac_trajectory_flyer, spec, wait=True)
-        # prepare sequencer table
-        yield from bps.prepare(seq_table_flyer, info, wait=True)
-        # prepare panda and hdf writer once, at start of scan
-        yield from bps.prepare(p, panda_hdf_info, wait=True)
-
-        # kickoff devices waiting for all of them
-        yield from bps.kickoff(p, wait=True)
-        yield from bps.kickoff(seq_table_flyer, wait=True)
-        yield from bps.kickoff(pmac_trajectory_flyer, wait=True)
-
-        yield from bps.complete_all(
-            pmac_trajectory_flyer, p, seq_table_flyer, wait=True
-        )
-
-    yield from inner_plan()
-
-
 def array_scan(
     duration: float = 1, repetitions: int = 2, turnaround: float | None = None
 ):
@@ -691,7 +597,8 @@ def array_scan(
         name="pmac",
     )
     yield from ensure_connected(pmac, motor_x, p1, p2)
-    panda_seq = StandardFlyer(StaticSeqTableTriggerLogic(p2.seq[1]))
+    panda_seq = StaticSeqTableFlyableLogic(p2.seq[1])
+    panda_seq = panda_seq.with_device()
 
     rad = np.arange(0, 2 * np.pi, 0.01)
     deg = 1 * np.cos(rad)
@@ -702,13 +609,13 @@ def array_scan(
     spec = Fly(float(duration) @ (repetitions * inner_spec))
 
     trigger_logic = PmacScanInfo(spec=spec, ramp_time=None, turnaround_time=turnaround)
-    pmac_trajectory = PmacTrajectoryTriggerLogic(pmac)
-    pmac_trajectory_flyer = StandardFlyer(pmac_trajectory)
+    pmac_trajectory = PmacTrajectoryFlyableLogic(pmac)
+    pmac_trajectory_flyer = pmac_trajectory.with_device()
 
     # motor_x_mres = -2e-05
     motor_x_mres = -0.0001
 
-    table = SeqTable()
+    table = SeqTable.empty()
     positions = [
         int(x / motor_x_mres) for x in inner_spec.frames(bounds=True).lower[motor_x]
     ]
@@ -787,7 +694,8 @@ def gated_trigger_scan(
         name="pmac",
     )
     yield from ensure_connected(pmac, motor_x, p1, p2)
-    panda_seq = StandardFlyer(StaticSeqTableTriggerLogic(p2.seq[1]))
+    panda_seq = StaticSeqTableFlyableLogic(p2.seq[1])
+    panda_seq = panda_seq.with_device()
     num = abs(int(((stop + step) - start) / step))
 
     time_per_traj_point = duration / num
@@ -822,8 +730,8 @@ def gated_trigger_scan(
 
     positions = [int(x / motor_x_mres) for x in positions]
 
-    pmac_trajectory = PmacTrajectoryTriggerLogic(pmac)
-    pmac_trajectory_flyer = StandardFlyer(pmac_trajectory)
+    pmac_trajectory = PmacTrajectoryFlyableLogic(pmac)
+    pmac_trajectory_flyer = pmac_trajectory.with_device()
 
     direction = [
         SeqTrigger.POSA_GT if current < next else SeqTrigger.POSA_LT
@@ -899,14 +807,15 @@ def case_1(
     step: float,
     duration: float,
     repetitions: int = 1,
-    scale: float = 7,
     ramp_time: float | None = None,
     turnaround_time: float | None = None,
-    extension: int | None = None
+    extension: int | None = None,
+    scale_factor: float = 1.0
 ):
     """Trajectory scan using Array spec for trajectory generation."""
     p1 = panda_fast()
     p2 = panda_encoder()
+    # det = xsp()
 
     motor_x = Motor(prefix="BL51P-OP-PCHRO-01:TS:XFINE", name="Motor_X")
     pmac = PmacIO(
@@ -915,16 +824,26 @@ def case_1(
         coord_nums=[3],
         name="pmac",
     )
+    # yield from ensure_connected(pmac, motor_x, p1, p2, det)
     yield from ensure_connected(pmac, motor_x, p1, p2)
-    panda_seq = StandardFlyer(StaticSeqTableTriggerLogic(p2.seq[1]))
+    panda_seq = StaticSeqTableFlyableLogic(p2.seq[1])
+    panda_seq = panda_seq.with_device()
 
-    rad = np.arange(0, 2 * np.pi, 0.01)
-    deg = ((-scale / 2) * np.cos(rad))
+    rad = np.arange(0, 2 * np.pi, 0.1)
+    scale = start - stop
+    offset = abs(scale / 2) + start
+    deg = ((scale_factor * scale / 2) * np.cos(rad)) + offset
     inner_spec = Array(axis=motor_x, array=None, bounds=deg)
     num = abs(int(((stop + step) - start) / step))
-    time_per_traj_point = duration / len(deg)
+    # Here I'm considering that:
+    # A) A sweep consists of a swing back and forth
+    # B) The users sets each sweep to be `duration` seconds
+    # C) Our total time to do a whole cycle is 2 sweeps + an additional
+    #    time to turn around
+    time_per_traj_point = (2 * scale_factor * duration) / len(deg)
     print(f"scale = {scale}")
-    print(f"len(deg) = {len(deg)}\n\n")
+    print(f"offset = {offset}")
+    print(f"len(deg) = {len(deg)}")
     print(f"time_per_traj_point = {time_per_traj_point}")
     traj_rep = int(repetitions / 2) if repetitions > 1 else repetitions
 
@@ -934,8 +853,8 @@ def case_1(
     trigger_logic = PmacScanInfo(spec=spec,
                                  ramp_time=None,
                                  turnaround_time=None)
-    pmac_trajectory = PmacTrajectoryTriggerLogic(pmac)
-    pmac_trajectory_flyer = StandardFlyer(pmac_trajectory)
+
+    pmac_trajectory_flyer = PmacTrajectoryFlyableLogic(pmac)
 
     motor_x_mres = -0.0001
 
@@ -965,8 +884,8 @@ def case_1(
 
     positions = [int(x / motor_x_mres) for x in positions]
 
-    pmac_trajectory = PmacTrajectoryTriggerLogic(pmac)
-    pmac_trajectory_flyer = StandardFlyer(pmac_trajectory)
+    pmac_trajectory_flyer = PmacTrajectoryFlyableLogic(pmac)
+    pmac_trajectory_flyer = pmac_trajectory_flyer.with_device()
 
     direction = [
         SeqTrigger.POSA_GT if current < next else SeqTrigger.POSA_LT
@@ -1014,8 +933,16 @@ def case_1(
         deadtime=1e-5,
     )
 
+    # xsp_trigger = TriggerInfo(
+    #     number_of_events=len(trig_spec.frames()),
+    #     trigger=DetectorTrigger.EXTERNAL_EDGE,
+    #     livetime=time_per_traj_point,
+    #     deadtime=7e-5,
+    # )
+
     @attach_data_session_metadata_decorator()
     @bpp.run_decorator()
+    # @bpp.stage_decorator([p1, p2, panda_seq, det])
     @bpp.stage_decorator([p1, p2, panda_seq])
     def inner_plan():
         # Prepare pmac with the trajectory
@@ -1023,16 +950,19 @@ def case_1(
         # prepare panda and hdf writer once, at start of scan
         yield from bps.prepare(p1, panda_hdf_info)
         yield from bps.prepare(p2, panda_hdf_info)
+        # yield from bps.prepare(det, xsp_trigger)
         # prepare sequencer table
         yield from bps.prepare(panda_seq, seq_table_info, wait=True)
 
         # kickoff devices waiting for all of them
         yield from bps.kickoff(p1)
         yield from bps.kickoff(p2)
+        # yield from bps.kickoff(det, wait=True)
         yield from bps.kickoff(panda_seq, wait=True)
         yield from bps.kickoff(pmac_trajectory_flyer, wait=True)
 
-        yield from bps.complete_all(pmac_trajectory_flyer, p1, p2, panda_seq, wait=True)
+        # yield from bps.complete_all(pmac_trajectory_flyer, panda_seq, det, wait=True)
+        yield from bps.complete_all(pmac_trajectory_flyer, panda_seq, wait=True)
 
     yield from inner_plan()
 
@@ -1059,7 +989,9 @@ def veto_trigger(
         name="pmac",
     )
     yield from ensure_connected(pmac, motor_x, p1, p2)
-    panda_seq = StandardFlyer(StaticSeqTableTriggerLogic(p2.seq[1]))
+    panda_seq = StaticSeqTableFlyableLogic(p2.seq[1])
+    panda_seq = panda_seq.with_device()
+
     num = abs(int(((stop + step) - start) / step))
 
     time_per_traj_point = duration / num
@@ -1077,9 +1009,9 @@ def veto_trigger(
     trig_spec = Fly(float(time_per_traj_point) @ (2 * ~Line(motor_x, start, stop, num)))
 
     positions = [int(x / motor_x_mres) for x in trig_spec.frames().midpoints[motor_x][0:num]]
-    positions[num:] = [int(x / motor_x_mres) for x in trig_spec.frames().midpoints[motor_x][num:(2*num)]]
-    pmac_trajectory = PmacTrajectoryTriggerLogic(pmac)
-    pmac_trajectory_flyer = StandardFlyer(pmac_trajectory)
+    positions[num:] = [int(x / motor_x_mres) for x in trig_spec.frames().midpoints[motor_x][num:(2 * num)]]
+    pmac_trajectory = PmacTrajectoryFlyableLogic(pmac)
+    pmac_trajectory_flyer = pmac_trajectory.with_device()
 
     direction = [
         SeqTrigger.POSA_GT if current < next else SeqTrigger.POSA_LT
